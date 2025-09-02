@@ -43,6 +43,28 @@ router.get('/count-cv', async (req, res) => {
     res.status(500).json({ error: 'Erreur serveur' })
   }
 })
+router.get('/', async (req, res) => {
+  try {
+    const documents = await prisma.document.findMany()
+    res.json(documents)
+  } catch (err) {
+    res.status(500).json({ error: 'Erreur serveur' })
+  }
+})
+
+// ─── Compter les PROFILS ayant au moins 1 CV ────────────────────────
+router.get('/count-cv-profiles', async (_req, res, next) => {
+  try {
+    const rows = await prisma.document.findMany({
+      where: { type: { equals: 'cv', mode: 'insensitive' } },
+      distinct: ['userId'],
+      select: { userId: true },
+    })
+    res.json({ count: rows.length })
+  } catch (err) {
+    next(err)
+  }
+})
 
 
 module.exports = router

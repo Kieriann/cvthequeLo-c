@@ -16,25 +16,28 @@ app.get('/healthz', (_req, res) => {
 
 // ─── CORS ────────────────────────────────────────────────────────────
 app.use(cors({
-origin: (origin, callback) => {
-  const allowed = [
-    'https://freesbiz.fr',
-    'https://loic-frontend.vercel.app',
-    'http://localhost:5173',
-  ]
-  const isVercelPreview = /^https:\/\/loic-frontend-[\w-]+\.vercel\.app$/.test(origin || '')
+  origin: (origin, callback) => {
+    const allowed = [
+      'https://freesbiz.fr',
+      'https://loic-frontend.vercel.app',
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      'http://localhost:4173',     
+      'http://127.0.0.1:4173'
+    ]
+    const isVercelPreview = /^https:\/\/loic-frontend-[\w-]+\.vercel\.app$/.test(origin || '')
 
-  if (allowed.includes(origin) || isVercelPreview) {
-    callback(null, true)
-  } else {
-    callback(new Error('Not allowed by CORS'))
-  }
-},
-
+    if (!origin || allowed.includes(origin) || isVercelPreview) {
+      callback(null, true)
+    } else {
+      callback(new Error('Not allowed by CORS'))
+    }
+  },
   credentials: true,
-  methods: ['GET','POST','PUT','DELETE','OPTIONS'],
-  allowedHeaders: ['Content-Type','Authorization']
-}));
+  methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
+  allowedHeaders: ['Content-Type','Authorization'],
+  optionsSuccessStatus: 204
+}))
 
 
 
@@ -49,6 +52,9 @@ const adminRoutes   = require('./src/routes/admin')
 const documentRoutes = require('./src/routes/documentRoutes')
 const resetPasswordRoutes = require('./src/routes/resetPassword')
 const realisationRoutes = require('./src/routes/realisations');
+const clientRequestsRouter = require('./src/routes/clientRequests.js')
+const citiesRouter = require('./src/routes/cities.js')
+
 
 
 // ─── Routes API ──────────────────────────────────────────────────────
@@ -59,6 +65,10 @@ app.use('/api/documents', documentRoutes)
 app.use('/api/realisations', realisationRoutes);
 app.use('/api/forgot-password', forgotPasswordRoutes)
 app.use('/api/reset-password', resetPasswordRoutes)
+app.use('/api/sponsor', require('./src/routes/sponsor'))
+app.use('/api/client/requests', clientRequestsRouter)
+app.use('/api/cities', citiesRouter)
+
 
 
 // ─── Routes de test/debug ───────────────────────────────────────────
