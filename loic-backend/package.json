@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "nodemon index.js",
     "seed": "node prisma/seed.js",
-    "postinstall": "npx prisma generate && npx prisma migrate deploy",
+    "postinstall": "prisma generate",
     "start": "node index.js"
   },
   "keywords": [],
@@ -13,9 +13,10 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "@prisma/client": "^6.8.2",
+    "@prisma/client": "6.8.2",
     "@sendgrid/mail": "^8.1.5",
     "bcrypt": "^6.0.0",
+    "bcryptjs": "^3.0.2",
     "cloudinary": "^2.7.0",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
@@ -23,12 +24,13 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.0",
     "nodemailer": "^7.0.3",
+    "pg": "^8.16.3",
     "sendgrid": "^5.2.3",
     "streamifier": "^0.1.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.10",
-    "prisma": "^6.8.2"
+    "prisma": "6.8.2"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

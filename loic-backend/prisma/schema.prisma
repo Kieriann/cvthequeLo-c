@@ -5,7 +5,6 @@ generator client {
 datasource db {
   provider          = "postgresql"
   url               = env("DATABASE_URL")
-  shadowDatabaseUrl = "postgresql://postgres:shadowpw@127.0.0.1:5434/postgres?schema=public&sslmode=disable"
 }
 
 //
@@ -21,6 +20,8 @@ model Address {
   postalCode String
   Profile    Profile? @relation(fields: [profileId], references: [id])
   profileId  Int      @unique
+  lat        Float?
+  lng        Float?
 }
 
 //
@@ -35,8 +36,6 @@ model User {
   isAdmin                Boolean             @default(false)
   Profile                Profile?
   Documents              Document[]
-  Threads                Thread[]
-  Posts                  Post[]
   CustomersReferences    CustomerReference[]
   Prestations            Prestation[]
   Experiences            Experience[]
@@ -52,6 +51,15 @@ model User {
   firstLoginAt           DateTime?
   role                   Role                @default(INDEP)
   clientRequests         ClientRequest[]
+  sentMessages           Message[]           @relation("SentMessages")
+  receivedMessages       Message[]           @relation("ReceivedMessages")
+  clientProfile          ClientProfile?
+  suggestions            Suggestion[]
+  serviceRequestsOwned   ServiceRequest[]   @relation("UserServiceRequests")
+  shortlistsAsCandidate  ServiceShortlist[] @relation("UserShortlistCandidate")
+
+
+
 }
 
 //
@@ -96,32 +104,27 @@ model Profile {
   User               User      @relation(fields: [userId], references: [id])
   userId             Int       @unique
   website            String?
+  workerStatus       WorkerStatus @default(indep)
+  memberStatus       MemberStatus?
+
 }
 
 //
-// ─── FORUM DE DISCUSSION ───────────────────────────────────────────
+// ─── MESSAGERIE ───────────────────────────────────────────
 //
 
-model Thread {
-  id        Int      @id @default(autoincrement())
-  subject   String
-  posts     Post[]
-  Author    User     @relation(fields: [authorId], references: [id])
-  authorId  Int
-  updatedAt DateTime @updatedAt
-  createdAt DateTime @default(now())
+model Message {
+  id         Int      @id @default(autoincrement())
+  senderId   Int
+  receiverId Int
+  content    String
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  sender   User @relation("SentMessages", fields: [senderId], references: [id])
+  receiver User @relation("ReceivedMessages", fields: [receiverId], references: [id])
 }
 
-model Post {
-  id        Int      @id @default(autoincrement())
-  content   String
-  Author    User     @relation(fields: [authorId], references: [id])
-  authorId  Int
-  Thread    Thread   @relation(fields: [threadId], references: [id])
-  threadId  Int
-  updatedAt DateTime @updatedAt
-  createdAt DateTime @default(now())
-}
 
 //
 // ─── RÉFÉRENCES CLIENTS ─────────────────────────────────────────────
@@ -265,9 +268,70 @@ model Domain {
   Application Application[]
 }
 
+
+model ServiceRequest {
+  id           Int                 @id @default(autoincrement())
+  ownerId      Int
+  owner        User                @relation("UserServiceRequests", fields: [ownerId], references: [id], onDelete: Cascade)
+  title        String              @default("")
+  description  String
+  minRate      Int                 // prix min en €/jour
+  maxRate      Int                 // prix max en €/jour
+  deadline     DateTime?
+  status       ServiceRequestStatus @default(DRAFT)
+  items        ServiceRequestItem[]
+  shortlist    ServiceShortlist[]
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+}
+
+model ServiceRequestItem {
+  id               Int             @id @default(autoincrement())
+  serviceRequestId Int
+  serviceRequest   ServiceRequest  @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  skillLabel       String          // "React", "Photoshop", ...
+  level            String          // "junior" | "intermédiaire" | "expert"
+}
+
+model ServiceShortlist {
+  id               Int             @id @default(autoincrement())
+  serviceRequestId Int
+  serviceRequest   ServiceRequest  @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  candidateId      Int
+  candidate        User            @relation("UserShortlistCandidate", fields: [candidateId], references: [id], onDelete: Cascade)
+  status           ShortlistStatus @default(PENDING)
+  createdAt        DateTime        @default(now())
+
+  @@unique([serviceRequestId, candidateId])
+}
+
+enum ServiceRequestStatus {
+  DRAFT
+  OPEN
+  CLOSED
+}
+
+enum ShortlistStatus {
+  PENDING
+  CONTACTED
+  REJECTED
+}
+
 //
 // ─── TYPES ENUMS ───────────────────────────────────────────────────
 //
+
+enum MemberStatus {
+  vip
+  membre
+  abonne
+}
+
+
+enum WorkerStatus {
+  indep
+  salarie
+}
 
 enum DocumentType {
   ID_PHOTO
@@ -285,9 +349,16 @@ enum Role {
   ADMIN
 }
 
-enum RequestKind {
-  EXPERTISE
-  MISSION
+ enum RequestKind {
+   EXPERTISE
+   MISSION
+   PREEMBAUCHE
+   ALTERNANCE
+ }
+
+ enum AlternanceRemuMode {
+  BAREME
+  SUPERIEURE
 }
 
 enum Level {
@@ -308,20 +379,104 @@ model City {
   countryCode    String
   createdAt      DateTime        @default(now())
   clientRequests ClientRequest[]
+  lat            Float?
+  lng            Float?
 
   @@index([name])
 }
 
 model ClientRequest {
-  id           Int          @id @default(autoincrement())
-  kind         RequestKind
-  technology   String
-  level        Level
-  locationMode LocationMode
-  cityId       Int?
-  city         City?        @relation(fields: [cityId], references: [id])
-  citySnapshot String? // "Paris, FR" au moment de la demande
-  userId       Int
-  createdBy    User         @relation(fields: [userId], references: [id])
-  createdAt    DateTime     @default(now())
+  id               Int                 @id @default(autoincrement())
+  kind             RequestKind         @default(MISSION)
+  userId           Int
+  client           User                @relation(fields: [userId], references: [id])
+  cityId           Int?
+  city             City?               @relation(fields: [cityId], references: [id])
+  citySnapshot     String?
+  createdAt        DateTime            @default(now())
+  tjmMin           Int?
+  tjmMax           Int?
+  tjmWeight        Int?                @default(0)
+
+  locationMode     LocationMode        @default(REMOTE)
+  locationWeight   Int?                @default(0)
+  remoteDaysCount  Int?                @default(0)
+
+  expertiseSkill        String?    
+  expertiseLevel        String?    
+  expertiseDuration     String?    
+  expertiseMode         String?    
+  expertiseObjective    String?    
+
+  prehireJobTitle       String?
+  prehireContractType   String?    
+  prehireTrialPeriod    String?    
+  prehireSkills         String?    
+  prehireWorkplace      String?    
+  prehireCompensation   String?  
+
+  alternanceJobTitle     String?
+  alternanceDescription  String?
+  alternanceRemuMode     AlternanceRemuMode?
+  alternanceRemuAmount   Int?
+
+  technologies     ClientRequestTechnology[]
 }
+
+
+
+model ClientProfile {
+  id               Int     @id @default(autoincrement())
+  userId           Int     @unique
+  user             User    @relation(fields: [userId], references: [id])
+
+  companyName      String?
+  siret            String?
+  sector           String?
+  contactFirstName String?
+  contactLastName  String?
+  contactRole      String?
+  email            String?
+  phone            String?
+
+  addressStreet     String?
+  addressPostalCode String?
+  addressCity       String?
+  addressCountry    String?
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  clientType       String?  @db.Text
+
+}
+
+enum SuggestionStatus {
+  PENDING
+  IN_REVIEW
+  DONE
+}
+
+model Suggestion {
+  id        Int              @id @default(autoincrement())
+  userId    Int
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String           @db.VarChar(150)
+  content   String
+  status    SuggestionStatus @default(PENDING)
+  createdAt DateTime         @default(now())
+}
+
+model ClientRequestTechnology {
+  id        Int            @id @default(autoincrement())
+  requestId Int
+  request   ClientRequest  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  technology String
+  level      Level         @default(JUNIOR)
+  weight     Int           @default(0)
+
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+}
+
+  

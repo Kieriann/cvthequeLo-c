@@ -1,10 +1,9 @@
 const express = require('express')
 const router  = express.Router()
 const multer  = require('multer')
-const { PrismaClient } = require('@prisma/client')
-const prisma  = new PrismaClient()
+const prisma = require('../utils/prismaClient')
 const authenticateToken = require('../middlewares/authMiddleware')
-const { uploadImage, uploadDocument, deleteFile } = require('../utils/cloudinary')
+const { uploadImage, uploadDocument } = require('../utils/cloudinary')
 
 router.use(authenticateToken)
 
@@ -15,22 +14,35 @@ const safeParse = (str, fallback = {}) => {
   try { return JSON.parse(str ?? '') } catch { return fallback }
 }
 
-/* ───── POST /api/profile/profil ─────────────────────────────────────────────────── */
+/* ───── POST /api/profile/profil ─────────────────────────────────────────────── */
 router.post('/profil', upload.any(), async (req, res) => {
   try {
-    const userId = req.user.id
+    const userId = Number(req.user?.userId)
+    if (!userId) return res.status(401).json({ error: 'Non authentifié' })
+
     const profileData     = safeParse(req.body.profile)
     const addressData     = safeParse(req.body.address)
     const experiencesData = safeParse(req.body.experiences, [])
     const prestationsData = safeParse(req.body.prestations, [])
 
     // upsert du profil
-    const { availableDate, ...restProfile } = profileData
+    const { availableDate, workerStatus, ...restProfile } = profileData
     const availableDateParsed = availableDate ? new Date(availableDate) : undefined
+    const workerStatusSafe = workerStatus === 'salarie' ? 'salarie' : 'indep'
+
     const profile = await prisma.profile.upsert({
       where:  { userId },
-      update: { ...restProfile, ...(availableDateParsed && { availableDate: availableDateParsed }) },
-      create: { ...restProfile, ...(availableDateParsed && { availableDate: availableDateParsed }), userId }
+      update: { 
+        ...restProfile,
+        workerStatus: workerStatusSafe,
+        ...(availableDateParsed && { availableDate: availableDateParsed })
+      },
+      create: { 
+        ...restProfile,
+        workerStatus: workerStatusSafe,
+        ...(availableDateParsed && { availableDate: availableDateParsed }),
+        userId
+      }
     })
 
     // upsert de l'adresse
@@ -108,81 +120,93 @@ router.post('/profil', upload.any(), async (req, res) => {
       })
     }
 
-    // Rechargement du profil complet après tous les traitements
-    const user = await prisma.user.findUnique({
-      where: { id: req.user.id },
-      include: {
-        Profile: {
-          include: { Address: true }
-        },
-        Experiences: true,
-        Prestations: true,
-        realisations: {
-          include: { files: true, technos: true }
-        }
-      }
-    })
+    // rechargement du profil complet
+    res.set('Cache-Control', 'no-store')
 
-    const documents = await prisma.document.findMany({
-      where: { userId: user.id },
-      select: {
-        id: true, type: true,
-        originalName: true,
-        publicId: true, version: true, format: true
-      }
-    })
+    const profRow   = await prisma.profile.findUnique({ where: { userId }, select: { id: true } })
+    const profileId = profRow?.id || 0
+
+    const [userMeta, profileFull, address, experiences, prestations, realisations, documents] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { isAdmin: true} }),
+      prisma.profile.findUnique({ where: { userId } }),
+      prisma.address.findUnique({ where: { profileId: profileId } }),
+      prisma.experience.findMany({ where: { userId } }),
+      prisma.prestation.findMany({ where: { userId } }),
+      prisma.realisation.findMany({ where: { userId }, include: { files: true, technos: true } }),
+      prisma.document.findMany({
+        where: { userId },
+        select: { id: true, type: true, originalName: true, publicId: true, version: true, format: true }
+      })
+    ])
 
     res.status(200).json({
-      isAdmin:      user.isAdmin,
-      profile:      user.Profile || {},
-      address:      user.Profile?.Address || {},
-      experiences:  user.Experiences || [],
-      prestations:  user.Prestations || [],
+      isAdmin:      userMeta?.isAdmin || false,
+      memberStatus: userMeta?.memberStatus || null,
+      profile:      profileFull || {},
+      address:      address || {},
+      experiences,
+      prestations,
       documents,
-      realisations: user.realisations || []
+      realisations
     })
+
   } catch (err) {
     console.error("ERREUR DANS L'UPLOAD DU PROFIL :", err)
     res.status(500).json({ error: 'Erreur serveur', details: err.message })
   }
 })
 
-/* ───── GET /api/profile/profil ─────────────────────────────────────────────────── */
+/* ───── GET /api/profile/profil ──────────────────────────────────────────────── */
 router.get('/profil', async (req, res) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: req.user.id },
-      include: {
-        Profile: {
-          include: { Address: true }
-        },
-        Experiences: true,
-        Prestations: true,
-        realisations: {
-          include: { files: true, technos: true }
-        }
-      }
-    })
-    if (!user) return res.status(404).json({ error: 'Utilisateur non trouvé' })
+    const userId = Number(req.user?.userId)
+    if (!userId) return res.status(401).json({ error: 'Non authentifié' })
 
-    const documents = await prisma.document.findMany({
-      where: { userId: user.id },
-      select: {
-        id: true, type: true,
-        originalName: true,
-        publicId: true, version: true, format: true
-      }
-    })
+    res.set('Cache-Control', 'no-store')
+
+    const [
+      userMeta,
+      profile,
+      experiences,
+      prestations,
+      realisations,
+      documents
+    ] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { isAdmin: true }
+      }),
+      prisma.profile.findUnique({
+        where: { userId },
+        include: { Address: true }
+      }),
+      prisma.experience.findMany({ where: { userId } }),
+      prisma.prestation.findMany({ where: { userId } }),
+      prisma.realisation.findMany({
+        where: { userId },
+        include: { files: true, technos: true }
+      }),
+      prisma.document.findMany({
+        where: { userId },
+        select: {
+          id: true, type: true,
+          originalName: true,
+          publicId: true, version: true, format: true
+        }
+      })
+    ])
 
     res.json({
-      isAdmin:      user.isAdmin,
-      profile:      user.Profile || {},
-      address:      user.Profile?.Address || {},
-      experiences:  user.Experiences || [],
-      prestations:  user.Prestations || [],
+      isAdmin:      userMeta?.isAdmin || false,
+      memberStatus: null,
+      profile:      profile || {},
+      address:      profile?.Address || {},
+      experiences,
+      prestations,
       documents,
-      realisations: user.realisations || []
+      realisations
     })
+
   } catch (err) {
     console.error('Erreur GET /profil', err)
     res.status(500).json({ error: 'Erreur serveur', details: err.message })

@@ -1,59 +1,233 @@
-const express = require('express')
-const router = express.Router()
-const { PrismaClient } = require('@prisma/client')
-const prisma = new PrismaClient()
-const auth = require('../middlewares/authMiddleware')
+const router = require('express').Router()
+const prisma = require('../utils/prismaClient')
+const requireAuth = require('../middlewares/authMiddleware')
 
-// POST /api/client/requests
-router.post('/', auth, async (req, res, next) => {
+// map front -> enum prisma
+const kindMap = {
+  expertise: 'EXPERTISE',
+  mission: 'MISSION',
+  preembauche: 'PREEMBAUCHE',
+  alternance: 'ALTERNANCE',
+}
+
+// GET /api/client-requests (liste du client courant)
+router.get('/', requireAuth, async (req, res) => {
   try {
-    const { kind, technology, level, location } = req.body
-    if (!kind || !technology || !level || !location?.mode) {
-      return res.status(400).json({ error: 'Champs manquants' })
-    }
+    const rows = await prisma.clientRequest.findMany({
+      where: { userId: req.user.userId },
+      include: {
+        city: true,
+        technologies: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(rows)
+  } catch (e) {
+    res.status(500).json({ error: 'Erreur liste demandes' })
+  }
+})
 
-    const kindEnum = kind === 'mission' ? 'MISSION' : 'EXPERTISE'
-    const levelEnum =
-      level === 'expert' ? 'EXPERT' : level === 'medium' ? 'MEDIUM' : 'JUNIOR'
+// GET /api/client-requests/:id
+router.get('/:id', requireAuth, async (req, res) => {
+  try {
+    const id = Number(req.params.id)
+    const row = await prisma.clientRequest.findFirst({
+      where: { id, userId: req.user.userId },
+      include: { city: true, technologies: true },
+    })
+    if (!row) return res.status(404).json({ error: 'Introuvable' })
+    res.json(row)
+  } catch {
+    res.status(500).json({ error: 'Erreur lecture' })
+  }
+})
 
-    let locationMode, cityId = null, citySnapshot = null
+// POST /api/client-requests
+router.post('/', requireAuth, async (req, res) => {
+  try {
+    const {
+      kind, // 'expertise' | 'mission' | 'preembauche' | 'alternance'
+      tjmMin, tjmMax, tjmWeight,
+      location, // { mode:'remote'|'onsite', city?, days?, weight? }
+      technologies = [], // [{ technology, level, weight }]
 
-    if (location.mode === 'remote') {
-      locationMode = 'REMOTE'
-    } else if (location.mode === 'onsite') {
-      locationMode = 'ONSITE'
-      if (!location.city || (!location.city.id && !location.city.name)) {
-        return res.status(400).json({ error: 'Ville requise' })
-      }
-      if (location.city.id) {
-        const c = await prisma.city.findUnique({ where: { id: Number(location.city.id) } })
-        if (!c) return res.status(400).json({ error: 'Ville inconnue' })
-        cityId = c.id
-        citySnapshot = `${c.name}, ${c.countryCode}`
-      } else {
-        // fallback si on reçoit juste name/country
-        citySnapshot = `${location.city.name}${location.city.country ? ', ' + location.city.country : ''}`
-      }
-    } else {
-      return res.status(400).json({ error: 'Mode localisation invalide' })
+      // Expertise
+      expertiseObjective,
+      expertiseDuration,
+
+      // Pré-embauche
+      prehireJobTitle,
+      prehireContractType,
+      prehireTrialPeriod,
+      prehireCompensation,
+
+      // Alternance
+      alternanceJobTitle,
+      alternanceDescription,
+      alternanceRemuMode,   // 'BAREME' | 'SUPERIEURE'
+      alternanceRemuAmount, // number (annuel brut)
+    } = req.body || {}
+
+    const kindUpper = kindMap[kind] || 'EXPERTISE'
+
+    const data = {
+      userId: req.user.userId,
+      kind: kindUpper,
+      tjmMin: tjmMin ?? null,
+      tjmMax: tjmMax ?? null,
+      tjmWeight: Number.isFinite(Number(tjmWeight)) ? Number(tjmWeight) : 0,
+      locationMode: (location?.mode === 'onsite') ? 'ONSITE' : 'REMOTE',
+      locationWeight: Number.isFinite(Number(location?.weight)) ? Number(location.weight) : 0,
+      remoteDaysCount: (location?.mode === 'remote')
+        ? Math.max(1, Math.min(5, Number(location?.days) || 1))
+        : 0,
+      city: (location?.mode === 'onsite' && location?.city?.id)
+        ? { connect: { id: Number(location.city.id) } }
+        : undefined,
+
+      // Champs conditionnels
+      ...(kindUpper === 'EXPERTISE' ? {
+        expertiseObjective: expertiseObjective ?? null,
+        expertiseDuration: expertiseDuration ?? null,
+      } : {}),
+
+      ...(kindUpper === 'PREEMBAUCHE' ? {
+        prehireJobTitle: prehireJobTitle ?? null,
+        prehireContractType: prehireContractType ?? null,
+        prehireTrialPeriod: prehireTrialPeriod ?? null,
+        prehireCompensation: prehireCompensation ?? null,
+      } : {}),
+
+      ...(kindUpper === 'ALTERNANCE' ? {
+        alternanceJobTitle: alternanceJobTitle ?? null,
+        alternanceDescription: alternanceDescription ?? null,
+        alternanceRemuMode: (alternanceRemuMode === 'SUPERIEURE') ? 'SUPERIEURE' : 'BAREME',
+        alternanceRemuAmount: (alternanceRemuMode === 'SUPERIEURE')
+          ? (Number(alternanceRemuAmount) || null)
+          : null,
+      } : {}),
+
+      technologies: {
+        create: technologies
+          .filter(t => (t.technology || '').trim())
+          .map(t => ({
+            technology: t.technology.trim(),
+            level: String(t.level || 'junior').toUpperCase(), // JUNIOR|MEDIUM|EXPERT
+            weight: Number.isFinite(Number(t.weight)) ? Number(t.weight) : 0,
+          })),
+      },
     }
 
     const created = await prisma.clientRequest.create({
+      data,
+      include: { city: true, technologies: true },
+    })
+    res.json({ id: created.id })
+  } catch (e) {
+    console.error('POST /client-requests failed:', e)
+    res.status(500).json({ error: e?.meta?.cause || e?.message || 'Erreur création' })
+  }
+})
+
+// PUT /api/client-requests/:id
+router.put('/:id', requireAuth, async (req, res) => {
+  const id = Number(req.params.id)
+  try {
+    const {
+      kind,
+      tjmMin, tjmMax, tjmWeight,
+      location,
+      technologies = [],
+
+      // Expertise
+      expertiseObjective,
+      expertiseDuration,
+
+      // Pré-embauche
+      prehireJobTitle,
+      prehireContractType,
+      prehireTrialPeriod,
+      prehireCompensation,
+
+      // Alternance
+      alternanceJobTitle,
+      alternanceDescription,
+      alternanceRemuMode,
+      alternanceRemuAmount,
+    } = req.body || {}
+
+    const kindUpper = kindMap[kind] || 'EXPERTISE'
+
+    const dataBase = {
+      kind: kindUpper,
+      tjmMin: tjmMin ?? null,
+      tjmMax: tjmMax ?? null,
+      tjmWeight: Number.isFinite(Number(tjmWeight)) ? Number(tjmWeight) : 0,
+      locationMode: (location?.mode === 'onsite') ? 'ONSITE' : 'REMOTE',
+      locationWeight: Number.isFinite(Number(location?.weight)) ? Number(location.weight) : 0,
+      remoteDaysCount: (location?.mode === 'remote')
+        ? Math.max(1, Math.min(5, Number(location?.days) || 1))
+        : 0,
+      city: (location?.mode === 'onsite' && location?.city?.id)
+        ? { connect: { id: Number(location.city.id) } }
+        : { disconnect: true },
+
+      // On nettoie systématiquement les champs spécifiques, puis on remet ceux du kind
+      expertiseObjective: null,
+      expertiseDuration: null,
+      prehireJobTitle: null,
+      prehireContractType: null,
+      prehireTrialPeriod: null,
+      prehireCompensation: null,
+      alternanceJobTitle: null,
+      alternanceDescription: null,
+      alternanceRemuMode: null,
+      alternanceRemuAmount: null,
+    }
+
+    if (kindUpper === 'EXPERTISE') {
+      dataBase.expertiseObjective = expertiseObjective ?? null
+      dataBase.expertiseDuration = expertiseDuration ?? null
+    } else if (kindUpper === 'PREEMBAUCHE') {
+      dataBase.prehireJobTitle = prehireJobTitle ?? null
+      dataBase.prehireContractType = prehireContractType ?? null
+      dataBase.prehireTrialPeriod = prehireTrialPeriod ?? null
+      dataBase.prehireCompensation = prehireCompensation ?? null
+    } else if (kindUpper === 'ALTERNANCE') {
+      dataBase.alternanceJobTitle = alternanceJobTitle ?? null
+      dataBase.alternanceDescription = alternanceDescription ?? null
+      dataBase.alternanceRemuMode = (alternanceRemuMode === 'SUPERIEURE') ? 'SUPERIEURE' : 'BAREME'
+      dataBase.alternanceRemuAmount = (alternanceRemuMode === 'SUPERIEURE')
+        ? (Number(alternanceRemuAmount) || null)
+        : null
+    }
+
+    const updated = await prisma.clientRequest.update({
+      where: { id },
       data: {
-        kind: kindEnum,
-        technology: technology.trim(),
-        level: levelEnum,
-        locationMode,
-        cityId,
-        citySnapshot,
-        userId: req.user.id,
+        ...dataBase,
+        technologies: {
+          deleteMany: {}, // reset
+          create: technologies
+            .filter(t => (t.technology || '').trim())
+            .map(t => ({
+              technology: t.technology.trim(),
+              level: String(t.level || 'junior').toUpperCase(),
+              weight: Number.isFinite(Number(t.weight)) ? Number(t.weight) : 0,
+            })),
+        },
       },
-      select: { id: true },
+      include: { city: true, technologies: true },
     })
 
-    res.json(created)
-  } catch (err) {
-    next(err)
+    // sécurité: appartenance
+    if (updated.userId !== req.user.userId) {
+      return res.status(403).json({ error: 'Interdit' })
+    }
+
+    res.json({ id: updated.id })
+  } catch (e) {
+    res.status(500).json({ error: 'Erreur mise à jour' })
   }
 })
 

@@ -1,7 +1,6 @@
 const express = require('express')
 const router = express.Router()
-const { PrismaClient } = require('@prisma/client')
-const prisma = new PrismaClient()
+const prisma = require('../utils/prismaClient')
 const authMiddleware = require('../middlewares/authMiddleware')
 
 // ─── Route : récupérer les documents du user connecté ────────────────
@@ -65,6 +64,16 @@ router.get('/count-cv-profiles', async (_req, res, next) => {
     next(err)
   }
 })
+// ─── Compter TOUS les profils créés ─────────────────────────────────
+router.get('/count-profiles', async (_req, res, next) => {
+  try {
+    const count = await prisma.profile.count()
+    res.json({ count })
+  } catch (err) {
+    next(err)
+  }
+})
+
 
 
 module.exports = router
